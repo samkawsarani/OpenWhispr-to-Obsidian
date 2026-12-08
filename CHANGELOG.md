@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-08
+
 ### Fixed
 
 - Sync no longer overwrites an unrelated note that shares an OpenWhispr id. Ids
