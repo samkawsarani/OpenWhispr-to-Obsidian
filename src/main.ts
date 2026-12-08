@@ -246,11 +246,10 @@ export default class OpenWhisprPlugin extends Plugin {
 
 	private async syncOne(
 		summary: OpenWhisprNote,
-		existing: Map<string, TFile>,
+		existing: Map<string, TFile[]>,
 		result: SyncResult
 	): Promise<void> {
-		const id = String(summary.id);
-		const existingFile = existing.get(id);
+		const existingFile = this.findExistingFile(summary, existing);
 		const dir = this.folderPath(buildNoteSubfolder(summary, this.settings));
 		await this.ensureFolder(dir);
 
@@ -348,10 +347,12 @@ export default class OpenWhisprPlugin extends Plugin {
 
 	/**
 	 * Map every already-synced note (identified by its openwhispr_id
-	 * frontmatter) within the sync folder to its file, for dedup/updates.
+	 * frontmatter) within the sync folder to its files, for dedup/updates.
+	 * An id can map to several files: OpenWhispr ids are only unique within one
+	 * account/backend, so switching either restarts ids at 1.
 	 */
-	private indexExistingNotes(): Map<string, TFile> {
-		const index = new Map<string, TFile>();
+	private indexExistingNotes(): Map<string, TFile[]> {
+		const index = new Map<string, TFile[]>();
 		const folder = normalizePath(this.settings.syncFolder);
 		const root =
 			folder && folder !== "/"
@@ -363,9 +364,32 @@ export default class OpenWhisprPlugin extends Plugin {
 			if (!(file instanceof TFile) || file.extension !== "md") return;
 			const cache = this.app.metadataCache.getFileCache(file);
 			const id: unknown = cache?.frontmatter?.openwhispr_id;
-			if (id != null) index.set(String(id), file);
+			if (id == null) return;
+			const key = String(id);
+			const files = index.get(key);
+			if (files) files.push(file);
+			else index.set(key, [file]);
 		});
 		return index;
+	}
+
+	/**
+	 * The vault file already holding this note, or null. A file matches on
+	 * openwhispr_id *and* created_at: the id alone is not enough, because a
+	 * different account/backend reuses the same ids, and matching on id alone
+	 * would overwrite an unrelated older note. A file without created_at (or a
+	 * note without one) falls back to matching on id.
+	 */
+	private findExistingFile(
+		note: OpenWhisprNote,
+		existing: Map<string, TFile[]>
+	): TFile | null {
+		const candidates = existing.get(String(note.id)) ?? [];
+		for (const file of candidates) {
+			const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+			if (sameCreatedAt(fm?.created_at, note.created_at)) return file;
+		}
+		return null;
 	}
 
 	/** Join the sync folder with a (possibly empty) subfolder. "" == root. */
@@ -438,6 +462,20 @@ export default class OpenWhisprPlugin extends Plugin {
 /** Remove a leading top-level (`# …`) heading line from markdown. */
 function stripLeadingH1(md: string): string {
 	return md.replace(/^\s*#\s+.*(?:\r?\n)+/, "");
+}
+
+/**
+ * Whether two created_at values name the same moment. Unknown on either side
+ * counts as a match, so older files without the field still update in place.
+ */
+function sameCreatedAt(a: unknown, b: unknown): boolean {
+	if (a == null || a === "" || b == null || b === "") return true;
+	const sa = String(a).trim();
+	const sb = String(b).trim();
+	if (sa === sb) return true;
+	const ta = new Date(sa).getTime();
+	const tb = new Date(sb).getTime();
+	return !Number.isNaN(ta) && ta === tb;
 }
 
 /** Drop a leading YAML frontmatter block, if present. */
